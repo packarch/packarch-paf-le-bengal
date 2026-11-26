@@ -8,6 +8,9 @@
 //!   Echap         : quitter
 
 use macroquad::prelude::*;
+use packarch_paf_le_bengal::atlas::*;
+use packarch_paf_le_bengal::gfx::*;
+use packarch_paf_le_bengal::rig::*;
 use packarch_paf_le_bengal::Infos;
 use macroquad::rand::gen_range;
 use std::f32::consts::{PI, TAU};
@@ -49,84 +52,8 @@ const CAT_R: f32 = 0.2;
 /// Fichier du record, dans ~/.local/share/packarch-paf-le-bengal/
 const SAVE_FILE: &str = "meilleur_score.txt";
 
-// Couleurs
-const TABBY: Color = Color::new(0.6, 0.6, 0.62, 1.0); // chat tigre gris
-const TABBY_SHADE: Color = Color::new(0.47, 0.47, 0.5, 1.0);
-const TABBY_LIGHT: Color = Color::new(0.93, 0.93, 0.9, 1.0);
-const TABBY_DARK: Color = Color::new(0.17, 0.17, 0.19, 1.0);
-const CREAM: Color = Color::new(0.98, 0.93, 0.82, 1.0);
-const BENGAL: Color = Color::new(0.86, 0.62, 0.30, 1.0);
-const BENGAL_SPOT: Color = Color::new(0.30, 0.17, 0.08, 1.0);
-const BENGAL_MID: Color = Color::new(0.62, 0.38, 0.16, 1.0);
-const WOOD: Color = Color::new(0.62, 0.42, 0.22, 1.0);
-const WOOD_DARK: Color = Color::new(0.42, 0.27, 0.13, 1.0);
-
-fn blood(shade: f32) -> Color {
-    Color::new(0.55 + 0.3 * shade, 0.0, 0.02 + 0.04 * shade, 1.0)
-}
-
-fn with_alpha(c: Color, a: f32) -> Color {
-    Color::new(c.r, c.g, c.b, a)
-}
-
-// ---------------------------------------------------------------------------
-// Camera / transformation monde -> ecran
-// ---------------------------------------------------------------------------
-
-struct View {
-    cam: Vec2,
-    s: f32, // pixels par metre
-    ground_sy: f32,
-    anchor_x: f32,
-    shake: Vec2,
-    zoom: f32, // multiplicateur temporaire (effet de "punch" a l'impact)
-}
-
-impl View {
-    fn p(&self, w: Vec2) -> Vec2 {
-        let s = self.s * self.zoom;
-        vec2(
-            self.anchor_x + (w.x - self.cam.x) * s + self.shake.x,
-            self.ground_sy - (w.y - self.cam.y) * s + self.shake.y,
-        )
-    }
-    fn l(&self, m: f32) -> f32 {
-        (m * self.s * self.zoom).max(1.0)
-    }
-}
-
-fn ellipse(v: &View, c: Vec2, rx: f32, ry: f32, ang: f32, col: Color) {
-    const N: usize = 22;
-    let rot = Vec2::from_angle(ang);
-    let center = v.p(c);
-    let pt = |i: usize| {
-        let t = i as f32 / N as f32 * TAU;
-        v.p(c + rot.rotate(vec2(rx * t.cos(), ry * t.sin())))
-    };
-    let mut prev = pt(0);
-    for i in 1..=N {
-        let cur = pt(i);
-        draw_triangle(center, prev, cur, col);
-        prev = cur;
-    }
-}
-
-fn seg(v: &View, a: Vec2, b: Vec2, th: f32, col: Color) {
-    let (pa, pb) = (v.p(a), v.p(b));
-    let t = v.l(th);
-    draw_line(pa.x, pa.y, pb.x, pb.y, t, col);
-    draw_circle(pa.x, pa.y, t * 0.5, col);
-    draw_circle(pb.x, pb.y, t * 0.5, col);
-}
-
-fn tri(v: &View, a: Vec2, b: Vec2, c: Vec2, col: Color) {
-    draw_triangle(v.p(a), v.p(b), v.p(c), col);
-}
-
-fn quad(v: &View, a: Vec2, b: Vec2, c: Vec2, d: Vec2, col: Color) {
-    tri(v, a, b, c, col);
-    tri(v, a, c, d, col);
-}
+/// Pelage du bengal (pour les lambeaux).
+const FUR: Color = Color::new(0.88, 0.63, 0.29, 1.0);
 
 // ---------------------------------------------------------------------------
 // Entites gore
@@ -154,16 +81,6 @@ struct Piece {
     size: f32,
 }
 
-struct Splat {
-    pos: Vec2,
-    r: f32,
-    life: f32,
-    max_life: f32,
-    drip: f32,
-    drip_speed: f32,
-    sats: [(Vec2, f32); 5],
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum PartKind {
     Head,
@@ -182,8 +99,6 @@ struct BodyPart {
     r: f32, // rayon de contact avec le sol
     bleed: f32,
 }
-
-const BONE: Color = Color::new(0.96, 0.93, 0.84, 1.0);
 
 struct Mine {
     x: f32,
@@ -268,7 +183,9 @@ struct Game {
     punch: f32,      // petit zoom a l'impact
     paf: Option<(Vec2, f32)>, // bulle "PAF !" (position monde, age)
     hitstop: f32,
+    squash_t: f32, // temps depuis le dernier choc (rebond elastique du bengal)
     time: f32,
+    art: Art,
 
     best: f32,
     history: Vec<f32>,
@@ -280,11 +197,6 @@ struct Game {
 
 fn perch_pos() -> Vec2 {
     vec2(DROP_X, BRANCH_Y + 0.07 + 0.14)
-}
-
-fn smooth(x: f32) -> f32 {
-    let x = x.clamp(0.0, 1.0);
-    x * x * (3.0 - 2.0 * x)
 }
 
 /// Pose du swing : angle des bras (phi) et retard des poignets (lag), en degres.
@@ -372,14 +284,6 @@ fn pose(swing_t: Option<f32>, time: f32) -> Pose {
     }
 }
 
-/// Coude d'un bras a deux segments (cinematique inverse).
-fn elbow(shoulder: Vec2, hand: Vec2, l1: f32, l2: f32, bend: f32) -> Vec2 {
-    let d = (hand - shoulder).length().clamp(0.01, l1 + l2 - 0.001);
-    let cos_a = ((l1 * l1 + d * d - l2 * l2) / (2.0 * l1 * d)).clamp(-1.0, 1.0);
-    let base = (hand - shoulder).normalize_or_zero();
-    shoulder + base.rotate(Vec2::from_angle(cos_a.acos() * bend)) * l1
-}
-
 impl Game {
     fn new() -> Self {
         let best = packarch_paf_le_bengal::load_record(SAVE_FILE);
@@ -422,7 +326,9 @@ impl Game {
             punch: 0.0,
             paf: None,
             hitstop: 0.0,
+            squash_t: 10.0,
             time: 0.0,
+            art: Art::load(),
             best,
             history: Vec::new(),
             msg: String::new(),
@@ -531,6 +437,7 @@ impl Game {
             return;
         }
         self.phase_t += dt;
+        self.squash_t += dt;
         if self.auto_perfect {
             self.auto_play();
         }
@@ -540,6 +447,19 @@ impl Game {
         if let Some(t) = self.swing_t {
             let nt = t + dt;
             self.swing_t = Some(nt);
+            // le pied avant se plante : petit nuage de poussiere
+            let plant = WINDUP_TIME + 0.4 * SWING_TIME;
+            if t < plant && nt >= plant {
+                for _ in 0..10 {
+                    self.particles.push(Particle {
+                        pos: vec2(-0.12 + gen_range(-0.1, 0.1), 0.05),
+                        vel: vec2(gen_range(-1.6, 2.2), gen_range(0.3, 1.6)),
+                        size: gen_range(0.06, 0.13),
+                        shade: -1.0,
+                        life: gen_range(0.3, 0.7),
+                    });
+                }
+            }
             let active = WINDUP_TIME..WINDUP_TIME + SWING_TIME;
             if self.phase == Phase::Falling && t < active.end && nt > active.start {
                 const SUB: usize = 8;
@@ -747,77 +667,6 @@ impl Game {
         }
     }
 
-    fn draw_part(&self, p: &BodyPart) {
-        let v = &self.view;
-        let rot = Vec2::from_angle(p.ang);
-        let t = |l: Vec2| p.pos + rot.rotate(l);
-        let a = p.ang;
-        let gore = self.gore;
-        let flesh = blood(0.9);
-        let dark = blood(0.1);
-        match p.kind {
-            PartKind::Head => {
-                tri(v, t(vec2(-0.09, 0.05)), t(vec2(-0.07, 0.17)), t(vec2(0.0, 0.08)), BENGAL);
-                tri(v, t(vec2(0.02, 0.08)), t(vec2(0.08, 0.18)), t(vec2(0.1, 0.05)), BENGAL);
-                ellipse(v, p.pos, 0.12, 0.105, a, BENGAL);
-                ellipse(v, t(vec2(0.07, -0.04)), 0.06, 0.045, a, CREAM);
-                let eye = vec2(0.05, 0.025);
-                for s in [-1.0, 1.0] {
-                    seg(v, t(eye + vec2(-0.025, 0.025 * s)), t(eye + vec2(0.025, -0.025 * s)), 0.014, BLACK);
-                }
-                seg(v, t(vec2(0.1, -0.06)), t(vec2(0.11, -0.11)), 0.025, Color::new(0.95, 0.45, 0.55, 1.0));
-                if gore {
-                    // cou arrache
-                    ellipse(v, t(vec2(-0.1, -0.03)), 0.04, 0.07, a, dark);
-                    ellipse(v, t(vec2(-0.1, -0.03)), 0.025, 0.05, a, flesh);
-                    ellipse(v, t(vec2(-0.12, -0.03)), 0.015, 0.015, a, BONE);
-                }
-            }
-            PartKind::TorsoFront | PartKind::TorsoBack => {
-                let cut = if p.kind == PartKind::TorsoFront { -1.0 } else { 1.0 };
-                ellipse(v, p.pos, 0.15, 0.14, a, BENGAL);
-                ellipse(v, t(vec2(0.0, -0.06)), 0.11, 0.06, a, CREAM);
-                for (x, y, r) in [(-0.05, 0.06, 0.035), (0.05, 0.03, 0.03), (0.0, -0.01, 0.028)] {
-                    ellipse(v, t(vec2(x, y)), r, r * 0.8, a + 0.3, BENGAL_SPOT);
-                    ellipse(v, t(vec2(x, y)), r * 0.55, r * 0.4, a + 0.3, BENGAL_MID);
-                }
-                if gore {
-                    let c = vec2(0.12 * cut, 0.0);
-                    ellipse(v, t(c), 0.05, 0.13, a, dark);
-                    ellipse(v, t(c), 0.035, 0.1, a, flesh);
-                    // cotes / colonne
-                    for k in 0..3 {
-                        let y = 0.06 - k as f32 * 0.05;
-                        seg(v, t(c + vec2(-0.01 * cut, y)), t(c + vec2(0.05 * cut, y + 0.01)), 0.014, BONE);
-                    }
-                    // tripes qui pendent
-                    seg(v, t(c), t(c + vec2(0.07 * cut, -0.08)), 0.03, Color::new(0.85, 0.4, 0.45, 1.0));
-                }
-            }
-            PartKind::Leg => {
-                seg(v, t(vec2(0.0, 0.08)), t(vec2(0.0, -0.08)), 0.055, BENGAL);
-                ellipse(v, t(vec2(0.01, -0.085)), 0.03, 0.025, a, CREAM);
-                if gore {
-                    ellipse(v, t(vec2(0.0, 0.09)), 0.03, 0.02, a, flesh);
-                    seg(v, t(vec2(0.0, 0.09)), t(vec2(0.0, 0.13)), 0.014, BONE);
-                    ellipse(v, t(vec2(0.0, 0.135)), 0.013, 0.013, a, BONE);
-                }
-            }
-            PartKind::Tail => {
-                let mut prev = t(vec2(-0.13, 0.0));
-                for i in 1..=8 {
-                    let k = i as f32 / 8.0;
-                    let pt = t(vec2(-0.13 + 0.26 * k, (k * 4.0).sin() * 0.03));
-                    seg(v, prev, pt, 0.05, if i >= 7 { BENGAL_SPOT } else { BENGAL });
-                    prev = pt;
-                }
-                if gore {
-                    ellipse(v, t(vec2(-0.14, 0.0)), 0.025, 0.028, a, flesh);
-                }
-            }
-        }
-    }
-
     /// Genere les mines devant le chat, sans limite de distance.
     fn spawn_mines(&mut self) {
         while self.next_mine_x < self.pos.x + MINE_LOOKAHEAD {
@@ -851,6 +700,7 @@ impl Game {
         self.mines[i].used = true;
         let x = self.mines[i].x;
         self.mines_hit += 1;
+        self.squash_t = 0.0;
         self.explosions.push(Explosion { pos: vec2(x, 0.3), age: 0.0 });
         self.decals.push(Decal { x, w: 0.9, shade: -1.0 }); // cratere
 
@@ -1006,12 +856,13 @@ impl Game {
         let dir = Vec2::from_angle(angle_deg.to_radians());
         self.vel = dir * speed;
         self.spin = -speed * gen_range(0.4, 0.8);
-        self.hitstop = 0.06 + 0.1 * quality;
-        self.add_trauma(0.3 + 0.45 * quality);
+        self.hitstop = 0.08 + 0.13 * quality;
+        self.add_trauma(0.4 + 0.5 * quality);
         // la camera encaisse le coup dans le sens de la frappe (y ecran inverse)
-        self.kick_vel += vec2(dir.x, -dir.y) * (400.0 + 900.0 * quality);
-        self.punch = 0.06 + 0.1 * quality;
+        self.kick_vel += vec2(dir.x, -dir.y) * (550.0 + 1200.0 * quality);
+        self.punch = 0.08 + 0.14 * quality;
         self.paf = Some((self.pos, 0.0));
+        self.squash_t = 0.0;
         self.damage = (self.damage + 0.25 + 0.4 * quality).min(1.0);
         self.launch = Some(Launch { quality, angle_deg, speed });
         self.set_phase(Phase::Flying);
@@ -1066,6 +917,7 @@ impl Game {
     }
 
     fn ground_gore(&mut self, impact: f32) {
+        self.squash_t = 0.0;
         self.add_trauma((impact * 0.025).min(0.5));
         self.kick_vel += vec2(0.0, impact * 25.0);
         self.damage = (self.damage + impact * 0.015).min(1.0);
@@ -1115,25 +967,7 @@ impl Game {
     }
 
     fn add_splat(&mut self) {
-        let w = screen_width();
-        let h = screen_height();
-        let r = gen_range(14.0, 48.0);
-        let mut sats = [(Vec2::ZERO, 0.0); 5];
-        for s in sats.iter_mut() {
-            let a = gen_range(0.0, TAU);
-            let d = r * gen_range(0.9, 1.9);
-            *s = (Vec2::from_angle(a) * d, r * gen_range(0.08, 0.3));
-        }
-        let life = gen_range(2.5, 4.5);
-        self.splats.push(Splat {
-            pos: vec2(gen_range(0.0, w), gen_range(0.0, h * 0.8)),
-            r,
-            life,
-            max_life: life,
-            drip: 0.0,
-            drip_speed: gen_range(8.0, 35.0),
-            sats,
-        });
+        self.splats.push(Splat::new());
     }
 
     fn update_splats(&mut self, dt: f32) {
@@ -1283,17 +1117,19 @@ impl Game {
 
     // ---------------------------------------------------------------- rendu
     fn draw(&self) {
-        let v = &self.view;
+        let (v, art) = (&self.view, &self.art);
         self.draw_backdrop();
         self.draw_markers();
         self.draw_decals();
         self.draw_mines();
-        draw_cat_tree(v, self.time);
+        draw_cat_tree(art, v, self.time);
         self.draw_tiger();
         for p in &self.pieces {
-            ellipse(v, p.pos, p.size, p.size * 0.6, p.ang, BENGAL);
+            ellipse(v, p.pos, p.size + 0.014, p.size * 0.6 + 0.014, p.ang, INK);
+            ellipse(v, p.pos, p.size, p.size * 0.6, p.ang, FUR);
             if self.gore {
-                ellipse(v, p.pos, p.size * 0.6, p.size * 0.45, p.ang + 0.3, blood(0.4));
+                ellipse(v, p.pos, p.size * 0.6, p.size * 0.42, p.ang + 0.3, blood(0.4));
+                ellipse(v, p.pos + vec2(-0.2, 0.2) * p.size, p.size * 0.2, p.size * 0.12, p.ang, blood(1.0));
             }
         }
         if !self.dismembered {
@@ -1303,9 +1139,10 @@ impl Game {
             self.draw_part(p);
         }
         if v.s < 45.0 && matches!(self.phase, Phase::Flying | Phase::Sliding) {
-            // reperes quand la camera a beaucoup dezoome
+            // repere quand la camera a beaucoup dezoome
             let sp = v.p(self.pos);
             let a = ((45.0 - v.s) / 20.0).min(0.8);
+            draw_circle_lines(sp.x, sp.y, 21.0, 4.0, with_alpha(INK, a * 0.6));
             draw_circle_lines(sp.x, sp.y, 20.0, 2.0, Color::new(1.0, 1.0, 1.0, a));
         }
         for e in &self.explosions {
@@ -1313,15 +1150,17 @@ impl Game {
         }
         for p in &self.particles {
             if p.shade < -1.5 {
+                // feu
                 let k = (p.life / 0.8).clamp(0.0, 1.0);
-                let c = Color::new(1.0, 0.35 + 0.6 * k, 0.1 * k, (k * 1.4).min(1.0));
-                ellipse(v, p.pos, p.size * (0.4 + k), p.size * (0.4 + k), 0.0, c);
+                let r = p.size * (0.5 + k);
+                puff(v, p.pos, r * 1.5, Color::new(1.0, 0.4 + 0.3 * k, 0.05, (k * 1.2).min(0.8)));
+                ellipse(v, p.pos, r * 0.55, r * 0.55, 0.0, Color::new(1.0, 0.75 + 0.2 * k, 0.3 * k, (k * 1.6).min(1.0)));
             } else if p.shade < 0.0 {
+                // poussiere, fumee
                 let a = (p.life * 1.5).min(0.6);
-                ellipse(v, p.pos, p.size, p.size, 0.0, Color::new(0.72, 0.65, 0.5, a));
+                puff(v, p.pos, p.size * 1.6, Color::new(0.74, 0.67, 0.52, a));
             } else {
-                let sp = v.p(p.pos);
-                draw_circle(sp.x, sp.y, v.l(p.size).max(1.5), blood(p.shade));
+                blood_drop(v, p.pos, p.vel, p.size, p.shade);
             }
         }
         // presentation des deux protagonistes
@@ -1332,73 +1171,112 @@ impl Game {
         };
         if alpha > 0.0 {
             let bob = (self.time * 3.0).sin() * 3.0;
-            let tiger_head = v.p(vec2(-0.35, 2.72)) + vec2(0.0, bob);
-            let bengal_head = v.p(vec2(DROP_X - 0.27, BRANCH_Y + 0.5)) + vec2(0.0, -bob);
-            bubble(tiger_head, "Baby Kart", alpha);
-            bubble(bengal_head, "Gremlin du Bengal", alpha);
+            let tiger_head = v.p(vec2(-0.35, 2.78)) + vec2(0.0, bob);
+            let bengal_head = v.p(vec2(DROP_X - 0.27, BRANCH_Y + 0.58)) + vec2(0.0, -bob);
+            bubble(tiger_head, "Baby Kart", alpha, 0.3);
+            bubble(bengal_head, "Gremlin du Bengal", alpha, 0.3);
         }
-        self.draw_paf();
-        self.draw_splats();
+        if let Some((pos, age)) = self.paf {
+            self.draw_impact(pos, age);
+            burst(v.p(pos) + vec2(-10.0, -175.0), age, "PAF !");
+        }
+        vignette(0.3);
+        for s in &self.splats {
+            s.draw();
+        }
         self.draw_hud();
     }
 
-    fn draw_backdrop(&self) {
+    /// Eclat a l'impact de la batte : flash, onde et traits qui fusent.
+    fn draw_impact(&self, pos: Vec2, age: f32) {
         let v = &self.view;
-        let w = screen_width();
-        let h = screen_height();
-        // ciel en degrade
-        let strips = 24;
-        for i in 0..strips {
-            let t = i as f32 / strips as f32;
-            let c = Color::new(
-                0.33 + 0.5 * t,
-                0.55 + 0.37 * t,
-                0.88 + 0.1 * t,
-                1.0,
-            );
-            draw_rectangle(0.0, h * t, w, h / strips as f32 + 1.0, c);
+        let q = self.launch.as_ref().map_or(0.5, |l| l.quality);
+        let k = age / 0.22;
+        if k >= 1.0 {
+            return;
         }
-        draw_circle(w * 0.82, h * 0.16, 46.0, Color::new(1.0, 0.95, 0.7, 1.0));
-
-        let gy = v.ground_sy + v.cam.y * v.s;
-        let cx = v.cam.x;
-
-        // nuages
-        for i in 0..7 {
-            let span = w + 400.0;
-            let x = ((i as f32 * 397.0 - cx * 4.0).rem_euclid(span)) - 200.0;
-            let y = 60.0 + (i as f32 * 1.7).sin().abs() * 120.0 + v.cam.y * v.s * 0.05;
-            let c = Color::new(1.0, 1.0, 1.0, 0.85);
-            draw_circle(x, y, 28.0, c);
-            draw_circle(x + 30.0, y - 12.0, 34.0, c);
-            draw_circle(x + 64.0, y, 26.0, c);
+        let a = 1.0 - k;
+        let grow = 1.0 - (1.0 - k).powi(3);
+        let c = v.p(pos);
+        let size = 0.6 + 0.6 * q;
+        glow_w(v, pos, size * (1.0 + 2.0 * grow), size * (1.0 + 2.0 * grow), Color::new(1.0, 1.0, 0.92, a), Color::new(1.0, 0.9, 0.5, 0.0));
+        let r = v.l(size * (0.4 + 2.4 * grow));
+        ring(c, Vec2::splat(r * 0.86), Vec2::splat(r), Color::new(1.0, 1.0, 1.0, 0.0), Color::new(1.0, 1.0, 1.0, a * 0.9));
+        ring(c, Vec2::splat(r), Vec2::splat(r * 1.05), Color::new(1.0, 1.0, 1.0, a * 0.9), Color::new(1.0, 1.0, 1.0, 0.0));
+        // traits qui fusent, plus longs dans le sens de la frappe
+        let dir = self.launch.as_ref().map_or(Vec2::X, |l| Vec2::from_angle(l.angle_deg.to_radians()));
+        for i in 0..16 {
+            let ang = i as f32 / 16.0 * TAU + hash(i, 77) * 0.3;
+            let d = Vec2::from_angle(ang);
+            let boost = 1.0 + 1.2 * d.dot(dir).max(0.0);
+            let r0 = size * (0.5 + 2.6 * grow) * boost;
+            let r1 = r0 + size * (0.5 + hash(i, 78)) * a * boost;
+            let n = d.perp() * 0.05 * a;
+            let (c0, c1) = (Color::new(1.0, 1.0, 0.85, a), Color::new(1.0, 0.9, 0.4, 0.0));
+            quad4([v.p(pos + d * r0 + n), v.p(pos + d * r0 - n), v.p(pos + d * r1), v.p(pos + d * r1)], [c0, c0, c1, c1]);
         }
-
-        // collines (parallaxe)
-        let layers = [
-            (3.0, 150.0, Color::new(0.55, 0.68, 0.62, 1.0), 0.2),
-            (9.0, 70.0, Color::new(0.42, 0.6, 0.38, 1.0), 0.5),
-        ];
-        for (k, base, col, py) in layers {
-            let y0 = v.ground_sy + v.cam.y * v.s * py;
-            let mut x = 0.0;
-            while x < w {
-                let wx = x + cx * k;
-                let hh = base + 35.0 * (wx * 0.004).sin() + 22.0 * (wx * 0.011 + 1.3).sin();
-                draw_rectangle(x, y0 - hh, 7.0, hh + h, col);
-                x += 6.0;
-            }
-        }
-
-        // sol
-        if gy < h {
-            draw_rectangle(0.0, gy, w, h - gy + 10.0, Color::new(0.35, 0.52, 0.24, 1.0));
-            draw_rectangle(0.0, gy, w, 7.0, Color::new(0.47, 0.7, 0.3, 1.0));
+        // l'ecran blanchit un instant sur un beau coup
+        if age < 0.07 {
+            draw_rectangle(0.0, 0.0, screen_width(), screen_height(), Color::new(1.0, 1.0, 1.0, 0.45 * q * (1.0 - age / 0.07)));
         }
     }
 
+    fn draw_backdrop(&self) {
+        let (v, art) = (&self.view, &self.art);
+        let (w, h) = (screen_width(), screen_height());
+        sky(
+            Color::new(0.19, 0.44, 0.86, 1.0),
+            Color::new(0.52, 0.76, 0.97, 1.0),
+            Color::new(0.95, 0.96, 0.9, 1.0),
+            0.55,
+        );
+        // plus la camera monte, plus le paysage descend (parallaxe verticale)
+        let lift = v.cam.y * v.s;
+        let cx = v.cam.x;
+        sun(vec2(w * 0.82, h * 0.17 + lift * 0.02), 44.0, self.time);
+        clouds(art, cx * 2.0 + self.time * 3.0, 40.0 + lift * 0.04, h * 0.2, 0.7, 0.7, 11, 6);
+        clouds(art, cx * 5.0 + self.time * 8.0, 90.0 + lift * 0.07, h * 0.24, 1.15, 0.95, 23, 5);
+
+        let far = Hills {
+            scroll: cx * 1.5,
+            y0: v.ground_sy + lift * 0.12,
+            base: 190.0,
+            amp: 75.0,
+            stretch: 1.7,
+            seed: 0.7,
+            top: Color::new(0.6, 0.73, 0.87, 1.0),
+            bottom: Color::new(0.77, 0.86, 0.9, 1.0),
+        };
+        far.draw();
+        let mid = Hills {
+            scroll: cx * 3.5,
+            y0: v.ground_sy + lift * 0.25,
+            base: 120.0,
+            amp: 46.0,
+            stretch: 1.0,
+            seed: 2.1,
+            top: Color::new(0.47, 0.69, 0.55, 1.0),
+            bottom: Color::new(0.62, 0.8, 0.62, 1.0),
+        };
+        mid.draw();
+        mid.trees(art, 85.0, 0.42, 0.6, Color::new(0.8, 0.95, 0.9, 0.6), 5);
+        let near = Hills {
+            scroll: cx * 9.0,
+            y0: v.ground_sy + lift * 0.5,
+            base: 58.0,
+            amp: 26.0,
+            stretch: 0.8,
+            seed: 4.4,
+            top: Color::new(0.4, 0.65, 0.33, 1.0),
+            bottom: Color::new(0.43, 0.67, 0.3, 1.0),
+        };
+        near.draw();
+        near.trees(art, 150.0, 0.8, 0.55, Color::new(0.9, 1.0, 0.9, 1.0), 9);
+        ground(art, v);
+    }
+
     fn draw_markers(&self) {
-        let v = &self.view;
+        let (v, art) = (&self.view, &self.art);
         let w = screen_width();
         let step = if v.s > 40.0 {
             5.0
@@ -1407,24 +1285,26 @@ impl Game {
         } else {
             25.0
         };
+        // les jalons gardent une taille lisible quand la camera s'eloigne
+        let big = (34.0 / (0.5 * v.s)).max(1.0);
         let left = v.cam.x - v.anchor_x / v.s - step;
         let right = v.cam.x + (w - v.anchor_x) / v.s + step;
         let mut d = ((left - DROP_X) / step).floor().max(0.0) * step;
         while DROP_X + d < right {
             let x = DROP_X + d;
-            seg(v, vec2(x, 0.0), vec2(x, 0.45), 0.05, Color::new(1.0, 1.0, 1.0, 0.8));
+            art.draw(v, MARKER, vec2(x, 0.0), 0.0, ONE * big, WHITE);
             let sp = v.p(vec2(x, 0.0));
             let txt = format!("{} m", d as i32);
-            let tw = measure_text(&txt, None, 22, 1.0).width;
-            draw_text(&txt, sp.x - tw / 2.0, sp.y + 30.0, 22.0, Color::new(1.0, 1.0, 1.0, 0.85));
+            text_center(&txt, sp.x, sp.y + 34.0, 22, WHITE, Color::new(0.08, 0.2, 0.06, 0.7), 1.5);
             d += step;
         }
         if self.best > 0.0 {
             let x = DROP_X + self.best;
-            seg(v, vec2(x, 0.0), vec2(x, 1.2), 0.06, Color::new(1.0, 0.85, 0.1, 1.0));
-            tri(v, vec2(x, 1.2), vec2(x + 0.6, 1.05), vec2(x, 0.9), Color::new(1.0, 0.85, 0.1, 1.0));
-            let sp = v.p(vec2(x, 1.2));
-            draw_text("RECORD", sp.x + 4.0, sp.y - 8.0, 20.0, Color::new(1.0, 0.85, 0.1, 1.0));
+            let big = (70.0 / (1.26 * v.s)).max(1.0);
+            shadow(v, x, 0.18 * big, 0.3);
+            art.draw(v, FLAG, vec2(x, 0.0), 0.0, ONE * big, WHITE);
+            let sp = v.p(vec2(x + 0.1 * big, 1.36 * big));
+            text_ol("RECORD", sp.x, sp.y, 20.0, Color::new(1.0, 0.88, 0.2, 1.0), INK, 1.5);
         }
     }
 
@@ -1432,40 +1312,65 @@ impl Game {
         let v = &self.view;
         let k = e.age / EXPLOSION_TIME;
         let grow = 1.0 - (1.0 - k).powi(3);
-        if e.age < 0.1 {
-            ellipse(v, e.pos, 2.6, 2.6, 0.0, Color::new(1.0, 1.0, 0.85, 0.9));
+        let a = 1.0 - k;
+        // lueur sur le terrain
+        glow_w(v, vec2(e.pos.x, 0.0), 7.0, 0.5, Color::new(1.0, 0.7, 0.3, 0.5 * a), Color::new(1.0, 0.6, 0.2, 0.0));
+        if e.age < 0.14 {
+            let f = 1.0 - e.age / 0.14;
+            glow_w(v, e.pos, 5.0, 5.0, Color::new(1.0, 1.0, 0.9, f), Color::new(1.0, 0.9, 0.6, 0.0));
         }
         // onde de choc
         let sp = v.p(e.pos);
-        draw_circle_lines(sp.x, sp.y, v.l(0.5 + 5.0 * grow), 3.0, Color::new(1.0, 1.0, 1.0, (1.0 - k) * 0.7));
+        let r = v.l(0.5 + 5.5 * grow);
+        ring(sp, Vec2::splat(r * 0.8), Vec2::splat(r), Color::new(1.0, 1.0, 1.0, 0.0), Color::new(1.0, 1.0, 1.0, a * 0.6));
+        ring(sp, Vec2::splat(r), Vec2::splat(r * 1.04), Color::new(1.0, 1.0, 1.0, a * 0.6), Color::new(1.0, 1.0, 1.0, 0.0));
         // boule de feu qui vire a la fumee
-        let a = 1.0 - k;
-        let fire = Color::new(1.0, 0.85 - 0.6 * k, 0.2 * (1.0 - k), a);
-        let smoke = Color::new(0.25, 0.22, 0.2, a * 0.8);
-        for (dx, dy, r) in [(0.0, 0.6, 1.0), (-0.6, 0.3, 0.75), (0.6, 0.35, 0.8), (0.0, 1.4, 0.7)] {
-            let c = e.pos + vec2(dx, dy) * (0.5 + grow);
+        for (i, (dx, dy, r)) in [(0.0, 0.6, 1.0), (-0.6, 0.3, 0.75), (0.6, 0.35, 0.8), (0.0, 1.4, 0.7), (-0.35, 1.0, 0.55), (0.4, 1.05, 0.5)]
+            .into_iter()
+            .enumerate()
+        {
+            let c = e.pos + vec2(dx, dy) * (0.5 + grow) + vec2(0.0, 0.7 * k + 0.25 * k * i as f32);
             let rr = r * (0.4 + 1.6 * grow);
-            ellipse(v, c + vec2(0.0, 0.5 * k), rr, rr, 0.0, if k > 0.45 { smoke } else { fire });
+            // la fumee gagne du bas vers le coeur
+            let s = smooth((k - 0.25 - 0.04 * i as f32) / 0.3);
+            let smoke = Color::new(0.2, 0.18, 0.17, a * 0.75);
+            let fire = Color::new(1.0, 0.5 - 0.2 * k, 0.05, a);
+            puff(v, c, rr * 1.25, lerp_color(fire, smoke, s));
+            if s < 1.0 {
+                let core = Color::new(1.0, 0.92 - 0.3 * k, 0.45 * (1.0 - k), a * (1.0 - s));
+                ellipse(v, c, rr * 0.6, rr * 0.6, 0.0, core);
+                puff(v, c + vec2(0.1, 0.12) * rr, rr * 0.4, Color::new(1.0, 1.0, 0.8, a * (1.0 - s)));
+            }
         }
-        if k < 0.6 {
-            ellipse(v, e.pos + vec2(0.0, 0.6), 0.7 * (0.5 + grow), 0.6 * (0.5 + grow), 0.0, Color::new(1.0, 1.0, 0.6, 1.0 - k / 0.6));
+        // etincelles
+        for i in 0..14 {
+            let ang = 0.25 + hash(i, 61) * (PI - 0.5);
+            let sp0 = 6.0 + 9.0 * hash(i, 62);
+            let p = e.pos + Vec2::from_angle(ang) * sp0 * grow + vec2(0.0, -3.0 * k * k);
+            let d = Vec2::from_angle(ang) * 0.35 * (1.0 - k);
+            seg(v, p, p - d, 0.05, Color::new(1.0, 0.9, 0.5, a));
         }
     }
 
     fn draw_mines(&self) {
-        let v = &self.view;
+        let (v, art) = (&self.view, &self.art);
         for m in &self.mines {
             if m.used {
                 continue;
             }
-            ellipse(v, vec2(m.x, 0.03), 0.45, 0.14, 0.0, Color::new(0.2, 0.22, 0.2, 1.0));
-            ellipse(v, vec2(m.x, 0.12), 0.28, 0.15, 0.0, Color::new(0.33, 0.36, 0.3, 1.0));
-            seg(v, vec2(m.x - 0.36, 0.06), vec2(m.x + 0.36, 0.06), 0.04, Color::new(0.85, 0.75, 0.1, 1.0));
+            // les mines restent visibles quand la camera s'eloigne
+            let big = (26.0 / (0.9 * v.s)).max(1.0);
+            shadow(v, m.x, 0.62 * big, 0.35);
+            art.draw(v, MINE, vec2(m.x, 0.0), 0.0, ONE * big, WHITE);
             let on = (self.time * 2.5 + m.x).fract() < 0.4;
-            let c = if on { Color::new(1.0, 0.1, 0.1, 1.0) } else { Color::new(0.4, 0.05, 0.05, 1.0) };
-            ellipse(v, vec2(m.x, 0.28), 0.055, 0.055, 0.0, c);
+            let led = vec2(m.x, 0.36 * big);
             if on {
-                ellipse(v, vec2(m.x, 0.28), 0.16, 0.16, 0.0, Color::new(1.0, 0.2, 0.2, 0.3));
+                glow_w(v, led, 0.32 * big, 0.32 * big, Color::new(1.0, 0.25, 0.2, 0.75), Color::new(1.0, 0.1, 0.1, 0.0));
+            }
+            ellipse(v, led, 0.062 * big, 0.062 * big, 0.0, INK);
+            ellipse(v, led, 0.045 * big, 0.045 * big, 0.0, if on { Color::new(1.0, 0.25, 0.2, 1.0) } else { Color::new(0.42, 0.05, 0.06, 1.0) });
+            if on {
+                ellipse(v, led + vec2(0.012, 0.014) * big, 0.016 * big, 0.016 * big, 0.0, Color::new(1.0, 0.85, 0.8, 1.0));
             }
         }
     }
@@ -1473,376 +1378,301 @@ impl Game {
     fn draw_decals(&self) {
         let v = &self.view;
         for d in self.decals.iter().filter(|d| d.shade < 0.0) {
-            ellipse(v, vec2(d.x, 0.0), d.w, 0.09, 0.0, Color::new(0.16, 0.11, 0.07, 1.0));
-            ellipse(v, vec2(d.x, 0.0), d.w * 1.3, 0.05, 0.0, Color::new(0.05, 0.04, 0.03, 0.5));
+            // cratere et terre brulee
+            glow_w(v, vec2(d.x, -0.02), d.w * 2.4, 0.16, Color::new(0.07, 0.05, 0.03, 0.75), Color::new(0.07, 0.05, 0.03, 0.0));
+            ellipse(v, vec2(d.x, 0.0), d.w, 0.085, 0.0, Color::new(0.2, 0.14, 0.09, 1.0));
+            ellipse(v, vec2(d.x, -0.012), d.w * 0.8, 0.05, 0.0, Color::new(0.09, 0.06, 0.04, 1.0));
         }
         if !self.gore {
             return;
         }
         for d in self.decals.iter().filter(|d| d.shade >= 0.0) {
-            ellipse(
-                v,
-                vec2(d.x, 0.0),
-                d.w,
-                (d.w * 0.15).max(0.012),
-                0.0,
-                with_alpha(blood(d.shade * 0.5), 0.9),
-            );
+            let c = vec2(d.x, -0.01);
+            let ry = (d.w * 0.15).max(0.012);
+            ellipse(v, c, d.w, ry, 0.0, Color::new(0.33, 0.0, 0.02, 0.95));
+            ellipse(v, c + vec2(0.0, ry * 0.15), d.w * 0.82, ry * 0.7, 0.0, with_alpha(blood(d.shade * 0.5), 0.95));
+            if d.w > 0.12 {
+                ellipse(v, c + vec2(-d.w * 0.3, ry * 0.3), d.w * 0.25, ry * 0.18, 0.0, Color::new(1.0, 0.6, 0.6, 0.35));
+            }
         }
     }
 
     fn draw_tiger(&self) {
-        let v = &self.view;
-        let bob = (self.time * 2.2).sin() * 0.015;
+        let (v, art) = (&self.view, &self.art);
         let ps = pose(self.swing_t, self.time);
         let dir = Vec2::from_angle(ps.bat);
-        let o = vec2(ps.lean, bob);
         let hands = ps.hands;
 
-        // queue
-        let mut prev = vec2(-0.92, 1.05);
-        for i in 1..=10 {
-            let t = i as f32 / 10.0;
-            let p = vec2(
-                -0.92 - 0.55 * t,
-                1.05 - 0.45 * (PI * t).sin() + 0.7 * t * t + (self.time * 3.0 + t * 3.0).sin() * 0.04 * t,
-            );
-            let col = if i % 3 == 0 || i == 10 { TABBY_DARK } else { TABBY };
-            seg(v, prev, p, 0.1, col);
-            prev = p;
-        }
-
-        // jambes
-        let legs = [
-            (vec2(-0.75, 1.0), vec2(-0.9, 0.52), vec2(-0.86, 0.1)),
-            (vec2(-0.48, 1.0), vec2(-0.32, 0.52), vec2(-0.38, 0.1)),
-        ];
-        for (hip, knee, foot) in legs {
-            seg(v, hip, knee, 0.22, TABBY);
-            seg(v, knee, foot, 0.19, TABBY);
-            for k in 0..3 {
-                let t = 0.25 + k as f32 * 0.3;
-                let c = knee.lerp(foot, t);
-                seg(v, c + vec2(-0.09, 0.02), c + vec2(0.0, -0.01), 0.035, TABBY_DARK);
+        // le corps accompagne le geste : il se ramasse a l'armement, se detend
+        // d'un coup jusqu'a l'impact, puis se redresse dans l'accompagnement
+        let (w, s, h) = (WINDUP_TIME, SWING_TIME, HOLD_TIME);
+        let peak = (PHI_CONTACT - PHI_WIND) / (PHI_END - PHI_WIND);
+        let (twist, coil, stride) = match self.swing_t {
+            None => (0.0, 0.0, 0.0),
+            Some(t) if t < w => {
+                let k = (t / w * PI / 2.0).sin();
+                (-0.2 * k, 0.08 * k, 0.4 * k)
             }
-            ellipse(v, foot + vec2(0.1, -0.03), 0.18, 0.08, 0.0, TABBY);
-        }
-        // short
-        quad(
-            v,
-            vec2(-0.95, 1.2) + o,
-            vec2(-0.25, 1.2) + o,
-            vec2(-0.22, 0.78),
-            vec2(-0.97, 0.78),
-            Color::new(0.15, 0.3, 0.75, 1.0),
-        );
-        seg(v, vec2(-0.95, 1.18) + o, vec2(-0.25, 1.18) + o, 0.05, WHITE);
-
-        // bras arriere (main du haut sur le manche)
-        let (l1, l2) = (0.34, 0.34);
-        let sb = SHOULDER + o + vec2(-0.14, 0.02);
-        let eb = elbow(sb, hands, l1, l2, -1.0);
-        seg(v, sb, eb, 0.16, TABBY_SHADE);
-        seg(v, eb, hands, 0.14, TABBY_SHADE);
-
-        // torse
-        ellipse(v, vec2(-0.6, 1.52) + o, 0.38, 0.5, -0.05, TABBY);
-        ellipse(v, vec2(-0.46, 1.45) + o, 0.2, 0.36, -0.05, TABBY_LIGHT);
-        for k in 0..4 {
-            let y = 1.22 + k as f32 * 0.17;
-            seg(v, vec2(-0.97, y) + o, vec2(-0.8, y + 0.04) + o, 0.04, TABBY_DARK);
-            seg(v, vec2(-0.3, y + 0.05) + o, vec2(-0.24, y + 0.02) + o, 0.035, TABBY_DARK);
-        }
-        if self.gore && self.bat_blood > 0.0 && self.launch.is_some() {
-            for (dx, dy, r) in [(-0.4, 1.7, 0.05), (-0.5, 1.55, 0.03), (-0.33, 1.4, 0.04), (-0.28, 2.0, 0.03)] {
-                ellipse(v, vec2(dx, dy) + o, r, r * 0.8, 0.0, blood(0.2));
-            }
-        }
-
-        // tete
-        let hc = vec2(-0.45, 2.24) + o;
-        tri(v, hc + vec2(-0.27, 0.12), hc + vec2(-0.2, 0.42), hc + vec2(-0.05, 0.22), TABBY);
-        tri(v, hc + vec2(0.05, 0.22), hc + vec2(0.19, 0.42), hc + vec2(0.23, 0.12), TABBY);
-        tri(v, hc + vec2(-0.21, 0.17), hc + vec2(-0.18, 0.33), hc + vec2(-0.1, 0.22), Color::new(1.0, 0.7, 0.7, 1.0));
-        tri(v, hc + vec2(0.09, 0.22), hc + vec2(0.17, 0.33), hc + vec2(0.18, 0.17), Color::new(1.0, 0.7, 0.7, 1.0));
-        // favoris
-        tri(v, hc + vec2(-0.3, 0.0), hc + vec2(-0.42, -0.14), hc + vec2(-0.2, -0.18), TABBY_LIGHT);
-        ellipse(v, hc, 0.33, 0.29, 0.0, TABBY);
-        for k in 0..3 {
-            let x = -0.12 + k as f32 * 0.09;
-            seg(v, hc + vec2(x, 0.27), hc + vec2(x + 0.02, 0.15), 0.035, TABBY_DARK);
-        }
-        seg(v, hc + vec2(-0.33, 0.02), hc + vec2(-0.2, 0.0), 0.035, TABBY_DARK);
-        seg(v, hc + vec2(-0.32, -0.08), hc + vec2(-0.2, -0.07), 0.035, TABBY_DARK);
-        // museau
-        ellipse(v, hc + vec2(0.2, -0.1), 0.16, 0.11, 0.0, TABBY_LIGHT);
-        tri(v, hc + vec2(0.27, -0.03), hc + vec2(0.37, -0.03), hc + vec2(0.33, -0.09), Color::new(0.9, 0.45, 0.5, 1.0));
-        // bouche : sourire carnassier apres un bon coup
-        let happy = self.launch.as_ref().map_or(false, |l| l.quality > 0.6);
-        if happy {
-            tri(v, hc + vec2(0.12, -0.14), hc + vec2(0.34, -0.14), hc + vec2(0.24, -0.22), TABBY_DARK);
-            tri(v, hc + vec2(0.15, -0.14), hc + vec2(0.18, -0.14), hc + vec2(0.165, -0.18), WHITE);
-            tri(v, hc + vec2(0.28, -0.14), hc + vec2(0.31, -0.14), hc + vec2(0.295, -0.18), WHITE);
-        } else {
-            seg(v, hc + vec2(0.32, -0.1), hc + vec2(0.3, -0.16), 0.02, TABBY_DARK);
-            seg(v, hc + vec2(0.3, -0.16), hc + vec2(0.2, -0.17), 0.02, TABBY_DARK);
-        }
-        // moustaches
-        for k in 0..3 {
-            let y = -0.08 - k as f32 * 0.035;
-            seg(v, hc + vec2(0.28, y), hc + vec2(0.5, y + 0.03 - k as f32 * 0.03), 0.01, WHITE);
-        }
-        // oeil (clignement)
-        let blink = (self.time % 4.0) < 0.12;
-        let eye = hc + vec2(0.12, 0.07);
-        if blink {
-            seg(v, eye + vec2(-0.06, 0.0), eye + vec2(0.06, 0.0), 0.02, TABBY_DARK);
-        } else {
-            ellipse(v, eye, 0.065, 0.05, 0.0, Color::new(0.8, 0.9, 0.2, 1.0));
-            ellipse(v, eye + vec2(0.015, 0.0), 0.018, 0.045, 0.0, BLACK);
-        }
-        // sourcil determine
-        seg(v, eye + vec2(-0.08, 0.08), eye + vec2(0.08, 0.04), 0.03, TABBY_DARK);
-
-        // trainee de vitesse derriere la batte
-        if let Some(t) = self.swing_t {
-            for k in 1..=8 {
-                let pk = pose(Some(t - k as f32 * 0.007), self.time);
-                if pk.speed < 0.15 {
-                    continue;
+            Some(t) if t < w + s => {
+                let (phi, _) = swing_angles((t - w) / s);
+                let up = (phi - PHI_WIND) / (PHI_END - PHI_WIND);
+                let stride = 0.4 + 0.6 * smooth((t - w) / (0.4 * s));
+                if up < peak {
+                    (-0.2 + 0.5 * up / peak, 0.08 * (1.0 - up / peak), stride)
+                } else {
+                    let k = smooth((up - peak) / (1.0 - peak));
+                    (0.3 - 0.32 * k, -0.02 * k, stride)
                 }
-                let dk = Vec2::from_angle(pk.bat);
-                let nk = dk.perp();
-                let a = (1.0 - k as f32 / 9.0) * 0.28 * pk.speed;
-                let c = Color::new(1.0, 1.0, 1.0, a);
-                let p0 = pk.hands + dk * 0.35;
-                let p1 = pk.hands + dk * BAT_LEN;
-                quad(v, p0 + nk * 0.04, p1 + nk * 0.08, p1 - nk * 0.08, p0 - nk * 0.04, c);
             }
-        }
-
-        // batte (tenue par les mains, le pommeau depasse un peu)
-        let at = |r: f32| hands + dir * r;
-        let half_w = |r: f32| 0.028 + (0.075 - 0.028) * ((r + 0.1) / (BAT_LEN + 0.1)).clamp(0.0, 1.0);
-        let a = at(-0.1);
-        let b = at(BAT_LEN);
-        let n = dir.perp();
-        quad(v, a + n * 0.028, b + n * 0.075, b - n * 0.075, a - n * 0.028, WOOD);
-        quad(v, a + n * 0.028, b + n * 0.075, b + n * 0.04, a + n * 0.01, Color::new(0.75, 0.55, 0.32, 1.0));
-        ellipse(v, b, 0.075, 0.075, 0.0, WOOD_DARK);
-        ellipse(v, a, 0.045, 0.045, 0.0, WOOD_DARK); // pommeau
-        seg(v, at(-0.06), at(0.24), 0.065, Color::new(0.2, 0.2, 0.2, 1.0)); // grip
-        if self.gore && self.bat_blood > 0.0 {
-            let c = with_alpha(blood(0.3), self.bat_blood.min(1.0));
-            quad(v, at(0.8) + n * 0.06, b + n * 0.078, b - n * 0.078, at(0.86) - n * 0.06, c);
-            ellipse(v, b, 0.078, 0.078, 0.0, c);
-            // goutte qui pend
-            let drip = at(1.0) - n * 0.06;
-            seg(v, drip, drip + vec2(0.0, -0.08 - (self.time * 0.7).fract() * 0.06), 0.03, c);
-        }
-
-        // fil barbele enroule autour de la batte
-        let wire = Color::new(0.62, 0.64, 0.68, 1.0);
-        let wire_dark = Color::new(0.35, 0.36, 0.4, 1.0);
-        let mut r = 0.42;
-        let mut side = 1.0;
-        while r < BAT_LEN - 0.08 {
-            let r2 = r + 0.09;
-            let p1 = at(r) + n * half_w(r) * side;
-            let p2 = at(r2) - n * half_w(r2) * side;
-            seg(v, p1, p2, 0.016, wire);
-            // ardillons
-            let c = at(r + 0.045);
-            let out = n * (half_w(r) + 0.05);
-            seg(v, c + out + dir * 0.03, c - out - dir * 0.03, 0.011, wire_dark);
-            seg(v, c + out - dir * 0.03, c - out + dir * 0.03, 0.011, wire_dark);
-            if self.gore && self.bat_blood > 0.3 && side > 0.0 {
-                ellipse(v, c + out * 0.9, 0.018, 0.018, 0.0, blood(0.1));
+            Some(t) if t < w + s + h => {
+                // petit rebond en fin de geste
+                let th = t - w - s;
+                (-0.02 + 0.07 * (-10.0 * th).exp() * (th * 28.0).cos(), -0.02, 1.0)
             }
-            r = r2;
-            side = -side;
-        }
-
-        // main du haut, refermee sur le manche
-        ellipse(v, hands, 0.085, 0.075, ps.bat, TABBY_SHADE);
-
-        // bras avant (main du bas), devant le corps
-        let hand2 = at(0.15);
-        let sf = SHOULDER + o + vec2(0.05, -0.02);
-        let ef = elbow(sf, hand2, l1, l2, -1.0);
-        seg(v, sf, ef, 0.17, TABBY);
-        seg(v, ef, hand2, 0.15, TABBY);
-        for k in [0.35, 0.65] {
-            let c = sf.lerp(ef, k);
-            let nn = (ef - sf).normalize_or_zero().perp() * 0.07;
-            seg(v, c - nn, c + nn * 0.4, 0.03, TABBY_DARK);
-        }
-        let c = ef.lerp(hand2, 0.5);
-        let nn = (hand2 - ef).normalize_or_zero().perp() * 0.06;
-        seg(v, c - nn, c + nn * 0.4, 0.03, TABBY_DARK);
-        ellipse(v, hand2, 0.095, 0.085, ps.bat, TABBY);
-    }
-
-    /// Onomatopee "PAF !" facon BD au point d'impact.
-    fn draw_paf(&self) {
-        let Some((pos, age)) = self.paf else { return };
-        let v = &self.view;
-        let c = v.p(pos) + vec2(0.0, -10.0);
-        // apparition qui "pop" puis disparition
-        let pop = if age < 0.08 { 0.6 + age / 0.08 * 0.6 } else { 1.2 - (age - 0.08) * 0.4 };
-        let alpha = if age > 0.35 { 1.0 - (age - 0.35) / 0.15 } else { 1.0 };
-        if alpha <= 0.0 {
-            return;
-        }
-        let star = |r_out: f32, r_in: f32, col: Color| {
-            const N: usize = 14;
-            let pts: Vec<Vec2> = (0..N * 2)
-                .map(|i| {
-                    let ang = i as f32 / (N * 2) as f32 * TAU + 0.2;
-                    let wob = 1.0 + ((i * 7) % 5) as f32 * 0.06;
-                    let r = if i % 2 == 0 { r_out * wob } else { r_in };
-                    c + Vec2::from_angle(ang) * r * pop
-                })
-                .collect();
-            for i in 0..pts.len() {
-                draw_triangle(c, pts[i], pts[(i + 1) % pts.len()], col);
+            Some(t) => {
+                let k = 1.0 - smooth((t - w - s - h) / RETURN_TIME);
+                (-0.02 * k, -0.02 * k, k)
             }
         };
-        star(92.0, 58.0, Color::new(0.75, 0.05, 0.05, alpha));
-        star(80.0, 50.0, Color::new(1.0, 0.86, 0.15, alpha));
-        let size = (54.0 * pop) as u16;
-        let txt = "PAF !";
-        let dim = measure_text(txt, None, size, 1.0);
-        let tx = c.x - dim.width / 2.0;
-        let ty = c.y + dim.offset_y / 2.0;
-        for (dx, dy) in [(-3.0, 0.0), (3.0, 0.0), (0.0, -3.0), (0.0, 3.0), (3.0, 3.0)] {
-            draw_text(txt, tx + dx, ty + dy, size as f32, Color::new(0.1, 0.05, 0.05, alpha));
+        // il se ramasse des que le bengal saute
+        let ready = if self.phase == Phase::Falling { smooth(self.phase_t / 0.2) } else { 0.0 };
+        let swinging = matches!(self.swing_t, Some(t) if t < w + s);
+        let good = self.launch.as_ref().is_some_and(|l| l.quality > 0.6);
+        let face = if self.phase == Phase::Missed {
+            TigerFace::Sad
+        } else if good {
+            TigerFace::Grin
+        } else if swinging || ready > 0.5 {
+            TigerFace::Effort
+        } else {
+            TigerFace::Neutral
+        };
+        // il suit le bengal des yeux
+        let to = self.pos - vec2(-0.46, 2.23);
+        let look = (to.y.atan2(to.x.max(0.3)) * 0.5).clamp(-0.45, 0.5);
+        let tg = Tiger::new(
+            art,
+            v,
+            self.time,
+            TigerPose {
+                lean: ps.lean,
+                crouch: 0.035 * ready + coil + 0.03 * stride,
+                twist,
+                look,
+                step: vec2(0.13 * stride, 0.07 * (stride * PI).sin()),
+                face,
+            },
+        );
+
+        shadow(v, -0.62 + ps.lean * 0.4, 0.85, 0.36);
+        tg.draw_legs();
+        tg.arm(true, hands, -1.0);
+        tg.draw_body();
+        if self.gore && self.bat_blood > 0.0 && self.launch.is_some() {
+            let o = vec2(ps.lean, 0.0);
+            for (dx, dy, r) in [(-0.4, 1.7, 0.05), (-0.5, 1.55, 0.03), (-0.33, 1.4, 0.04), (-0.28, 2.0, 0.03)] {
+                ellipse(v, vec2(dx, dy) + o, r, r * 0.8, 0.0, blood(0.2));
+                ellipse(v, vec2(dx - r * 0.2, dy + r * 0.2) + o, r * 0.35, r * 0.25, 0.0, blood(0.9));
+            }
         }
-        draw_text(txt, tx, ty, size as f32, Color::new(1.0, 1.0, 1.0, alpha));
+
+        // sillage de la batte : un croissant net, vif au ras de la batte
+        if let Some(t) = self.swing_t {
+            const N: usize = 12;
+            let none = Color::new(1.0, 1.0, 1.0, 0.0);
+            let mut prev: Option<(Vec2, Vec2, Vec2, f32)> = None;
+            for k in 0..=N {
+                let pk = pose(Some(t - k as f32 * 0.004), self.time);
+                let dk = Vec2::from_angle(pk.bat);
+                let f = 1.0 - k as f32 / N as f32;
+                let cur = (
+                    v.p(pk.hands + dk * (BAT_LEN * 0.5)),
+                    v.p(pk.hands + dk * (BAT_LEN * 0.86)),
+                    v.p(pk.hands + dk * (BAT_LEN + 0.05)),
+                    f * f * f * 0.95 * pk.speed.powf(0.6),
+                );
+                if let Some(p) = prev {
+                    if p.3 > 0.02 {
+                        quad4([p.0, p.1, cur.1, cur.0], [none, with_alpha(WHITE, p.3 * 0.75), with_alpha(WHITE, cur.3 * 0.75), none]);
+                        quad4(
+                            [p.1, p.2, cur.2, cur.1],
+                            [with_alpha(WHITE, p.3 * 0.75), with_alpha(WHITE, p.3), with_alpha(WHITE, cur.3), with_alpha(WHITE, cur.3 * 0.75)],
+                        );
+                    }
+                }
+                prev = Some(cur);
+            }
+        }
+
+        // batte (tenue par les mains, le pommeau depasse un peu) : elle
+        // s'allonge un peu a pleine vitesse
+        let side = if ps.bat.cos() < 0.0 { vec2(1.0, -1.0) } else { ONE } * vec2(1.0 + 0.1 * ps.speed, 1.0);
+        art.draw(v, BAT, hands, ps.bat, side, WHITE);
+        if self.gore && self.bat_blood > 0.0 {
+            let a = self.bat_blood.min(1.0);
+            art.draw(v, BAT_BLOOD, hands, ps.bat, side, Color::new(1.0, 1.0, 1.0, a));
+            // goutte qui pend
+            let drip = hands + dir * 1.0 - vec2(0.0, 0.06);
+            let len = 0.06 + (self.time * 0.7).fract() * 0.08;
+            seg(v, drip, drip - vec2(0.0, len), 0.028, with_alpha(blood(0.3), a));
+        }
+
+        // les deux mains sur le manche, le bras avant passe devant le corps
+        tg.hand(true, hands, ps.bat);
+        let hand2 = hands + dir * 0.15;
+        tg.arm(false, hand2, -1.0);
+        tg.hand(false, hand2, ps.bat);
     }
 
     fn draw_bengal(&self) {
-        let v = &self.view;
-        let flip = -1.0; // regarde vers le tigre
-        let rot = Vec2::from_angle(self.ang);
-        let pos = self.pos;
-        let t = |l: Vec2| pos + rot.rotate(vec2(l.x * flip, l.y));
-        let ea = |a: f32| self.ang + a * flip;
-        let flying = matches!(self.phase, Phase::Flying | Phase::Falling);
-        let ko = matches!(self.phase, Phase::Flying | Phase::Sliding | Phase::Done | Phase::Missed);
-        let flail = if flying { (self.time * 25.0).sin() * 0.06 } else { 0.0 };
+        let (v, art) = (&self.view, &self.art);
+        let t = self.time;
+        let down = -PI / 2.0;
+        // rebond elastique apres un choc
+        let squash = (-7.0 * self.squash_t).exp() * (self.squash_t * 24.0).cos() * 0.8;
+        let mut pos = self.pos;
+        let (face, legs, tail, head_tilt) = match self.phase {
+            Phase::Perched => {
+                pos.y += 0.045 + (t * 2.4).sin() * 0.006;
+                let blink = (t + 1.3) % 3.4 < 0.13;
+                (
+                    if blink { BengalFace::Blink } else { BengalFace::Smug },
+                    [down - 0.06, down + 0.05, down + 0.04, down - 0.05],
+                    BengalTail::Free { swish: (t * 3.0).sin() * 0.35, lift: 0.12 },
+                    -0.14 + 0.07 * (t * 1.3).sin(),
+                )
+            }
+            Phase::Falling => {
+                let f = (t * 26.0).sin() * 0.28;
+                (
+                    BengalFace::Scared,
+                    [down - 0.95 + f, down + 0.95 - f, down - 0.7 - f, down + 0.7 + f],
+                    BengalTail::Free { swish: (t * 18.0).sin() * 0.4, lift: 0.4 },
+                    0.2,
+                )
+            }
+            Phase::Flying => {
+                let f = (t * 25.0).sin() * 0.4;
+                (
+                    BengalFace::Ko,
+                    [down - 0.5 + f, down + 0.5 + f, down - 0.3 - f, down + 0.6 - f],
+                    BengalTail::Free { swish: (t * 14.0).sin() * 0.5, lift: 0.1 },
+                    -0.2 + 0.15 * (t * 19.0).sin(),
+                )
+            }
+            Phase::Sliding => (
+                BengalFace::Ko,
+                [down - 1.15, down + 1.15, down - 1.3, down + 1.3],
+                BengalTail::Free { swish: (t * 30.0).sin() * 0.15, lift: -0.1 },
+                -0.25,
+            ),
+            Phase::Done | Phase::Missed => {
+                // derniers soubresauts
+                let tw = (t * 30.0).sin() * 0.16 * (-2.5 * self.phase_t).exp();
+                (
+                    BengalFace::Ko,
+                    [down - 1.0 + tw, down + 1.0, down - 1.2, down + 1.2 - tw],
+                    BengalTail::Free { swish: tw, lift: -0.15 },
+                    -0.25,
+                )
+            }
+        };
 
-        // queue
-        let swish = (self.time * 3.0).sin() * 0.3;
-        let mut prev = t(vec2(-0.24, 0.03));
-        for i in 1..=8 {
-            let k = i as f32 / 8.0;
-            let l = vec2(-0.24 - 0.28 * k, 0.03 + 0.22 * k * k + swish * k * k * 0.5);
-            let p = t(l);
-            let col = if i >= 7 { BENGAL_SPOT } else { BENGAL };
-            seg(v, prev, p, 0.05, col);
-            prev = p;
-        }
+        let hgt = (self.pos.y - CAT_R).max(0.0);
+        shadow(v, self.pos.x, 0.36 / (1.0 + hgt * 0.2), 0.38 / (1.0 + hgt * 0.35));
 
-        // pattes
-        let perched = self.phase == Phase::Perched;
-        for (x, dx) in [(-0.16, -0.02), (-0.08, 0.03), (0.12, -0.03), (0.2, 0.03)] {
-            let foot = if perched {
-                vec2(x + dx * 0.3, -0.2)
-            } else {
-                vec2(x + dx * 2.5 + flail * (x * 10.0).signum(), -0.2 - flail.abs())
-            };
-            seg(v, t(vec2(x, -0.06)), t(foot), 0.055, BENGAL);
-            ellipse(v, t(foot), 0.03, 0.025, 0.0, CREAM);
-        }
-
-        // corps
-        ellipse(v, t(vec2(0.0, 0.0)), 0.27, 0.14, ea(0.0), BENGAL);
-        ellipse(v, t(vec2(0.02, -0.06)), 0.2, 0.065, ea(0.0), CREAM);
-        // rosettes
-        for (x, y, r) in [
-            (-0.17, 0.05, 0.035),
-            (-0.08, 0.08, 0.04),
-            (0.03, 0.07, 0.035),
-            (0.12, 0.05, 0.03),
-            (-0.12, -0.02, 0.03),
-            (-0.01, 0.0, 0.035),
-            (0.09, -0.01, 0.028),
-            (-0.21, -0.03, 0.025),
-        ] {
-            ellipse(v, t(vec2(x, y)), r, r * 0.8, ea(0.3), BENGAL_SPOT);
-            ellipse(v, t(vec2(x, y)), r * 0.55, r * 0.4, ea(0.3), BENGAL_MID);
-        }
-        // blessures
-        if self.gore {
-            let wounds = [
-                (0.05, 0.03, 0.06),
-                (-0.14, 0.0, 0.05),
-                (0.22, 0.12, 0.04),
-                (-0.04, -0.06, 0.05),
-                (0.15, -0.02, 0.04),
-            ];
-            let n = (self.damage * wounds.len() as f32).ceil() as usize;
-            for &(x, y, r) in wounds.iter().take(n) {
-                ellipse(v, t(vec2(x, y)), r, r * 0.7, ea(0.5), blood(0.2));
-                ellipse(v, t(vec2(x, y)), r * 0.5, r * 0.35, ea(0.5), blood(0.9));
+        // filets de vitesse
+        let speed = self.vel.length();
+        if self.phase == Phase::Flying && speed > 16.0 {
+            let d = self.vel / speed;
+            let n = d.perp();
+            let a = ((speed - 16.0) / 20.0).min(0.5);
+            for k in [-1.0, 0.0, 1.0] {
+                let p0 = self.pos - d * 0.3 + n * k * 0.11;
+                let p1 = p0 - d * (speed * 0.03) * (1.0 - 0.3 * k * k);
+                let c0 = Color::new(1.0, 1.0, 1.0, a);
+                let c1 = Color::new(1.0, 1.0, 1.0, 0.0);
+                quad4([v.p(p0 + n * 0.025), v.p(p0 - n * 0.025), v.p(p1 - n * 0.008), v.p(p1 + n * 0.008)], [c0, c0, c1, c1]);
             }
         }
 
-        // tete
-        let h = vec2(0.27, 0.1);
-        tri(v, t(h + vec2(-0.09, 0.05)), t(h + vec2(-0.07, 0.17)), t(h + vec2(0.0, 0.08)), BENGAL);
-        tri(v, t(h + vec2(0.02, 0.08)), t(h + vec2(0.08, 0.18)), t(h + vec2(0.1, 0.05)), BENGAL);
-        tri(v, t(h + vec2(0.04, 0.09)), t(h + vec2(0.075, 0.15)), t(h + vec2(0.085, 0.07)), Color::new(1.0, 0.7, 0.7, 1.0));
-        ellipse(v, t(h), 0.12, 0.105, ea(0.0), BENGAL);
-        ellipse(v, t(h + vec2(0.07, -0.04)), 0.06, 0.045, ea(0.0), CREAM);
-        // marques "mascara" du bengal
-        seg(v, t(h + vec2(0.0, 0.07)), t(h + vec2(0.02, 0.1)), 0.015, BENGAL_SPOT);
-        seg(v, t(h + vec2(-0.04, 0.06)), t(h + vec2(-0.03, 0.1)), 0.015, BENGAL_SPOT);
-        tri(v, t(h + vec2(0.11, -0.02)), t(h + vec2(0.13, -0.02)), t(h + vec2(0.12, -0.04)), Color::new(0.85, 0.4, 0.45, 1.0));
-        let eye = h + vec2(0.05, 0.025);
-        if ko {
-            for s in [-1.0, 1.0] {
-                seg(v, t(eye + vec2(-0.025, 0.025 * s)), t(eye + vec2(0.025, -0.025 * s)), 0.014, BLACK);
-            }
-            // langue pendante
-            seg(v, t(h + vec2(0.1, -0.06)), t(h + vec2(0.11, -0.11)), 0.025, Color::new(0.95, 0.45, 0.55, 1.0));
-        } else {
-            ellipse(v, t(eye), 0.03, 0.026, ea(0.0), Color::new(0.35, 0.8, 0.3, 1.0));
-            ellipse(v, t(eye + vec2(0.006, 0.0)), 0.008, 0.022, ea(0.0), BLACK);
-            seg(v, t(eye + vec2(0.02, -0.03)), t(eye + vec2(0.0, -0.045)), 0.012, BENGAL_SPOT);
+        Bengal {
+            pos,
+            ang: self.ang,
+            face,
+            legs,
+            tail,
+            squash,
+            head_tilt,
+            damage: self.damage,
+            gore: self.gore,
+            helmet: false,
         }
-        if self.gore && self.damage > 0.5 {
-            ellipse(v, t(h + vec2(-0.03, 0.02)), 0.035, 0.03, 0.0, blood(0.3));
-        }
+        .draw(art, v);
     }
 
-    fn draw_splats(&self) {
-        for s in &self.splats {
-            let a = (s.life / s.max_life * 1.6).min(0.85);
-            let c = Color::new(0.5, 0.0, 0.02, a);
-            draw_circle(s.pos.x, s.pos.y, s.r, c);
-            for (off, r) in s.sats {
-                draw_circle(s.pos.x + off.x, s.pos.y + off.y, r, c);
+    fn draw_part(&self, p: &BodyPart) {
+        let (v, art) = (&self.view, &self.art);
+        let rot = Vec2::from_angle(p.ang);
+        let t = |l: Vec2| p.pos + rot.rotate(l);
+        let gore = self.gore;
+        if p.vel == Vec2::ZERO {
+            shadow(v, p.pos.x, p.r * 1.8 + 0.05, 0.25);
+        }
+        match p.kind {
+            PartKind::Head => {
+                if gore {
+                    art.draw(v, GORE_CUT, t(vec2(-0.09, -0.02)), p.ang, vec2(-0.5, 0.5), WHITE);
+                }
+                art.draw(v, BENGAL_HEAD_KO, p.pos, p.ang, ONE, WHITE);
             }
-            let dw = s.r * 0.22;
-            draw_rectangle(s.pos.x - dw / 2.0, s.pos.y, dw, s.r * 0.6 + s.drip, c);
-            draw_circle(s.pos.x, s.pos.y + s.r * 0.6 + s.drip, dw * 0.8, c);
+            PartKind::TorsoFront => {
+                art.draw(v, BENGAL_HALF_FRONT, t(vec2(-0.135, 0.0)), p.ang, ONE, WHITE);
+                if gore {
+                    art.draw(v, GORE_CUT, t(vec2(-0.135, 0.0)), p.ang, vec2(-1.0, 1.0), WHITE);
+                }
+            }
+            PartKind::TorsoBack => {
+                art.draw(v, BENGAL_HALF_BACK, t(vec2(0.135, 0.0)), p.ang, ONE, WHITE);
+                if gore {
+                    art.draw(v, GORE_CUT, t(vec2(0.135, 0.0)), p.ang, ONE, WHITE);
+                }
+            }
+            PartKind::Leg => {
+                if gore {
+                    art.draw(v, GORE_BONE, t(vec2(-0.07, 0.0)), p.ang + PI, ONE, WHITE);
+                }
+                art.draw(v, BENGAL_LEG, t(vec2(-0.07, 0.0)), p.ang, ONE, WHITE);
+            }
+            PartKind::Tail => {
+                let n = 8;
+                let pts: Vec<Vec2> = (0..=n)
+                    .map(|i| {
+                        let k = i as f32 / n as f32;
+                        t(vec2(-0.13 + 0.26 * k, (k * 4.0).sin() * 0.03))
+                    })
+                    .collect();
+                ribbon(v, &pts, 0.055, 0.04, 0.014, |i| bengal_tail_color(i, n));
+                if gore {
+                    ellipse(v, pts[0], 0.03, 0.032, p.ang, INK);
+                    ellipse(v, pts[0], 0.02, 0.022, p.ang, blood(0.9));
+                }
+            }
         }
     }
 
     fn draw_hud(&self) {
         let w = screen_width();
         let h = screen_height();
-        let panel = Color::new(0.05, 0.08, 0.15, 0.75);
+        let gold = Color::new(1.0, 0.85, 0.2, 1.0);
 
-        draw_rectangle(12.0, 12.0, 300.0, 112.0, panel);
+        panel(12.0, 12.0, 300.0, 112.0);
         draw_text(&format!("Distance : {:.1} m", self.distance()), 24.0, 46.0, 34.0, WHITE);
-        draw_text(&format!("Record   : {:.1} m", self.best), 24.0, 76.0, 26.0, Color::new(1.0, 0.85, 0.2, 1.0));
+        draw_text(&format!("Record   : {:.1} m", self.best), 24.0, 76.0, 26.0, gold);
         draw_text(&format!("Hauteur  : {:.1} m", self.max_height), 24.0, 104.0, 22.0, LIGHTGRAY);
 
         if let Some(l) = &self.launch {
-            draw_rectangle(12.0, 132.0, 300.0, 62.0, panel);
+            panel(12.0, 132.0, 300.0, 76.0);
             draw_text(
                 &format!("Puissance : {:.0} %   Mines : {}", l.quality * 100.0, self.mines_hit),
                 24.0,
@@ -1857,15 +1687,21 @@ impl Game {
                 18.0,
                 LIGHTGRAY,
             );
+            // jauge de puissance
+            let (bx, by, bw) = (24.0, 192.0, 276.0);
+            round_rect(bx, by, bw, 8.0, 4.0, Color::new(0.0, 0.0, 0.0, 0.45));
+            let col = lerp_color(Color::new(0.95, 0.35, 0.2, 1.0), Color::new(0.4, 0.9, 0.35, 1.0), l.quality);
+            round_rect(bx, by, (bw * l.quality).max(8.0), 8.0, 4.0, col);
         }
 
         if !self.history.is_empty() {
             let x = w - 200.0;
-            draw_rectangle(x, 12.0, 188.0, 40.0 + 24.0 * self.history.len() as f32, panel);
+            panel(x, 12.0, 188.0, 40.0 + 24.0 * self.history.len() as f32);
             draw_text("Derniers lancers", x + 12.0, 38.0, 22.0, WHITE);
             for (i, d) in self.history.iter().enumerate() {
                 let txt = if *d <= 0.0 { "rate".to_string() } else { format!("{d:.1} m") };
-                draw_text(&txt, x + 12.0, 64.0 + i as f32 * 24.0, 22.0, LIGHTGRAY);
+                let col = if i == 0 { WHITE } else { LIGHTGRAY };
+                draw_text(&txt, x + 12.0, 64.0 + i as f32 * 24.0, 22.0, col);
             }
         }
 
@@ -1879,140 +1715,49 @@ impl Game {
         if !hint.is_empty() {
             let size = 30;
             let tw = measure_text(hint, None, size, 1.0).width;
-            draw_rectangle(w / 2.0 - tw / 2.0 - 14.0, h - 58.0, tw + 28.0, 42.0, panel);
-            draw_text(hint, w / 2.0 - tw / 2.0, h - 28.0, size as f32, WHITE);
+            panel(w / 2.0 - tw / 2.0 - 16.0, h - 60.0, tw + 32.0, 44.0);
+            draw_text(hint, w / 2.0 - tw / 2.0, h - 29.0, size as f32, WHITE);
         }
 
         // titre du jeu sur l'ecran de depart
         if self.phase == Phase::Perched {
-            let txt = "PAF LE BENGAL : BASEBALL";
-            let size = 50u16;
-            let dim = measure_text(txt, None, size, 1.0);
-            let x = w / 2.0 - dim.width / 2.0;
-            let y = 62.0 + (self.time * 2.0).sin() * 3.0;
-            for (dx, dy) in [(-3.0, 0.0), (3.0, 0.0), (0.0, -3.0), (0.0, 3.0), (4.0, 4.0)] {
-                draw_text(txt, x + dx, y + dy, size as f32, Color::new(0.45, 0.02, 0.02, 1.0));
-            }
-            draw_text(txt, x, y, size as f32, Color::new(1.0, 0.86, 0.15, 1.0));
+            title("PAF LE BENGAL : BASEBALL", w / 2.0, 62.0 + (self.time * 2.0).sin() * 3.0, 50);
         }
 
         let gore_txt = if self.gore { "G : gore ON" } else { "G : gore OFF" };
-        draw_text(gore_txt, w - 140.0, h - 20.0, 20.0, Color::new(1.0, 1.0, 1.0, 0.7));
+        text_ol(gore_txt, w - 140.0, h - 20.0, 20.0, Color::new(1.0, 1.0, 1.0, 0.85), Color::new(0.0, 0.0, 0.0, 0.35), 1.0);
 
         if self.msg_t > 0.0 {
             let a = self.msg_t.min(1.0);
             let pop = 1.0 + (2.2 - self.msg_t).clamp(0.0, 0.15) * -2.0 + 0.3;
             let size = (58.0 * pop) as u16;
-            let tw = measure_text(&self.msg, None, size, 1.0).width;
             let col = if self.msg.contains("PARFAIT") || self.msg.contains("RECORD") {
                 Color::new(1.0, 0.85, 0.1, a)
             } else if self.msg.contains("MANQUE") {
-                Color::new(1.0, 0.25, 0.2, a)
+                Color::new(1.0, 0.3, 0.25, a)
             } else {
                 Color::new(1.0, 1.0, 1.0, a)
             };
-            let y = h * 0.3;
-            draw_text(&self.msg, w / 2.0 - tw / 2.0 + 3.0, y + 3.0, size as f32, Color::new(0.0, 0.0, 0.0, a * 0.6));
-            draw_text(&self.msg, w / 2.0 - tw / 2.0, y, size as f32, col);
+            text_center(&self.msg, w / 2.0, h * 0.3, size, col, with_alpha(INK, a * 0.9), 3.0);
         }
 
         if self.phase == Phase::Done {
             let txt = format!("{:.1} m", self.distance());
-            let size = 80;
-            let tw = measure_text(&txt, None, size, 1.0).width;
-            draw_text(&txt, w / 2.0 - tw / 2.0 + 4.0, h * 0.45 + 4.0, size as f32, Color::new(0.0, 0.0, 0.0, 0.5));
-            draw_text(&txt, w / 2.0 - tw / 2.0, h * 0.45, size as f32, WHITE);
+            text_center(&txt, w / 2.0, h * 0.45, 80, WHITE, INK, 4.0);
         }
     }
 }
 
-/// Arbre a chat geant : poteaux en sisal, plateformes moquettees, niche et pompon.
-fn draw_cat_tree(v: &View, time: f32) {
-    let carpet = Color::new(0.5, 0.44, 0.58, 1.0);
-    let carpet_top = Color::new(0.62, 0.56, 0.7, 1.0);
-    let carpet_dark = Color::new(0.38, 0.33, 0.45, 1.0);
-    let sisal = Color::new(0.82, 0.7, 0.5, 1.0);
-    let sisal_line = Color::new(0.6, 0.48, 0.32, 1.0);
-
-    let post = |x0: f32, x1: f32, y0: f32, y1: f32| {
-        quad(v, vec2(x0, y0), vec2(x1, y0), vec2(x1, y1), vec2(x0, y1), sisal);
-        let mut y = y0 + 0.03;
-        while y < y1 {
-            seg(v, vec2(x0, y), vec2(x1, y + 0.012), 0.012, sisal_line);
-            y += 0.055;
-        }
-    };
-    let plat = |x0: f32, x1: f32, y0: f32, y1: f32| {
-        let r = (y1 - y0) * 0.5;
-        quad(v, vec2(x0 + r, y0), vec2(x1 - r, y0), vec2(x1 - r, y1), vec2(x0 + r, y1), carpet);
-        ellipse(v, vec2(x0 + r, y0 + r), r, r, 0.0, carpet);
-        ellipse(v, vec2(x1 - r, y0 + r), r, r, 0.0, carpet);
-        seg(v, vec2(x0 + r, y1 - 0.015), vec2(x1 - r, y1 - 0.015), 0.03, carpet_top);
-    };
-
-    // socle et premier etage
-    post(1.55, 1.8, 0.14, 1.55);
-    post(2.05, 2.22, 0.14, 1.0);
-    plat(1.0, 2.35, 0.0, 0.14);
-    plat(1.85, 2.45, 1.0, 1.1);
-    plat(1.1, 2.25, 1.55, 1.67);
-
-    // niche avec son trou rond
-    quad(v, vec2(1.45, 1.67), vec2(2.2, 1.67), vec2(2.2, 2.32), vec2(1.45, 2.32), carpet);
-    ellipse(v, vec2(1.8, 1.97), 0.17, 0.17, 0.0, carpet_dark);
-    ellipse(v, vec2(1.8, 1.94), 0.14, 0.14, 0.0, Color::new(0.12, 0.1, 0.14, 1.0));
-    plat(1.4, 2.25, 2.3, 2.4);
-
-    // grand poteau jusqu'au sommet
-    post(1.62, 1.84, 2.4, BRANCH_Y - 0.11);
-
-    // plateforme du sommet (le bengal y est perche) + coussin
-    plat(0.32, 2.0, BRANCH_Y - 0.11, BRANCH_Y + 0.01);
-    ellipse(v, vec2(1.72, BRANCH_Y + 0.06), 0.26, 0.07, 0.0, carpet_top);
-
-    // pompon qui se balance
+/// Arbre a chat geant, avec son pompon qui se balance.
+fn draw_cat_tree(art: &Art, v: &View, time: f32) {
+    shadow(v, 1.68, 0.95, 0.38);
+    art.draw(v, CAT_TREE, Vec2::ZERO, 0.0, ONE, WHITE);
     let anchor = vec2(1.05, BRANCH_Y - 0.11);
     let a = -PI / 2.0 + (time * 2.1).sin() * 0.35;
     let ball = anchor + Vec2::from_angle(a) * 0.5;
-    seg(v, anchor, ball, 0.012, Color::new(0.9, 0.9, 0.9, 1.0));
-    ellipse(v, ball, 0.07, 0.07, 0.0, Color::new(0.95, 0.35, 0.6, 1.0));
-    ellipse(v, ball + vec2(-0.02, 0.02), 0.03, 0.03, 0.0, Color::new(1.0, 0.6, 0.8, 1.0));
-}
-
-fn round_rect(x: f32, y: f32, w: f32, h: f32, r: f32, c: Color) {
-    draw_rectangle(x + r, y, w - 2.0 * r, h, c);
-    draw_rectangle(x, y + r, r, h - 2.0 * r, c);
-    draw_rectangle(x + w - r, y + r, r, h - 2.0 * r, c);
-    for (cx, cy) in [(x + r, y + r), (x + w - r, y + r), (x + r, y + h - r), (x + w - r, y + h - r)] {
-        draw_circle(cx, cy, r, c);
-    }
-}
-
-/// Bulle de BD dont la pointe touche `anchor` (coordonnees ecran).
-fn bubble(anchor: Vec2, text: &str, alpha: f32) {
-    if alpha <= 0.0 {
-        return;
-    }
-    let size = 28u16;
-    let dim = measure_text(text, None, size, 1.0);
-    let pad = 16.0;
-    let bw = dim.width + pad * 2.0;
-    let bh = 46.0;
-    let bx = (anchor.x - bw * 0.3).clamp(8.0, screen_width() - bw - 8.0);
-    let by = anchor.y - 24.0 - bh;
-    let border = Color::new(0.1, 0.1, 0.12, alpha);
-    let fill = Color::new(1.0, 1.0, 1.0, alpha);
-    let tx = anchor.x.clamp(bx + 20.0, bx + bw - 20.0);
-
-    round_rect(bx - 3.0, by - 3.0, bw + 6.0, bh + 6.0, 14.0, border);
-    draw_triangle(vec2(tx - 14.0, by + bh), vec2(tx + 6.0, by + bh), anchor + vec2(0.0, 3.0), border);
-    round_rect(bx, by, bw, bh, 11.0, fill);
-    draw_triangle(vec2(tx - 10.0, by + bh - 2.0), vec2(tx + 3.0, by + bh - 2.0), anchor, fill);
-
-    let ty = by + bh / 2.0 + dim.offset_y / 2.0;
-    let ink = Color::new(0.1, 0.1, 0.12, alpha);
-    draw_text(text, bx + pad, ty, size as f32, ink);
-    draw_text(text, bx + pad + 1.0, ty, size as f32, ink); // faux gras
+    seg(v, anchor, ball, 0.02, INK);
+    seg(v, anchor, ball, 0.01, Color::new(0.92, 0.92, 0.92, 1.0));
+    art.draw(v, POMPON, ball, a + PI / 2.0, ONE, WHITE);
 }
 
 fn conf() -> Conf {

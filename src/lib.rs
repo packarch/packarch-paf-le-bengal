@@ -4,6 +4,10 @@
 //! Les records sont gardes dans `$XDG_DATA_HOME/packarch-paf-le-bengal/`
 //! (par defaut `~/.local/share/packarch-paf-le-bengal/`).
 
+pub mod atlas;
+pub mod gfx;
+pub mod rig;
+
 use std::path::PathBuf;
 
 /// Dossier des donnees du jeu.
@@ -43,6 +47,15 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Nouveautes, de la plus recente a la plus ancienne. A completer a chaque
 /// version (sans accents : la police par defaut de macroquad n'en a pas).
 pub const CHANGELOG: &[(&str, &[&str])] = &[
+    (
+        "1.2.0",
+        &[
+            "Nouveaux graphismes : Baby Kart et le Gremlin sont des pantins de sprites, ombres et contours a l'encre",
+            "Animations soignees : visages, pattes, queue, rebonds elastiques, corps qui accompagne le geste",
+            "Decors refaits : ciel, soleil, nuages, collines boisees, pelouse fleurie, espace",
+            "Baseball : coup de batte plus sec, avec sillage, flash et onde de choc a l'impact",
+        ],
+    ),
     (
         "1.1.1",
         &[

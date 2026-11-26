@@ -5,7 +5,10 @@ pour Packarch, écrits en Rust
 avec [macroquad](https://macroquad.rs). Les protagonistes : **Baby Kart**, un
 grand chat tigré gris humanoïde, et le **Gremlin du Bengal**.
 
-Tout est dessiné par le code : aucune image ni aucun son à charger.
+Les personnages et les objets sont des sprites vectoriels, assemblés en pantins
+articulés et animés par le code ; le décor et les effets sont dessinés par le
+code. L'atlas de sprites est embarqué dans les binaires : rien à installer à
+côté.
 
 ## Paf le Bengal : Baseball (`packarch-paf-le-bengal`)
 
@@ -55,6 +58,18 @@ cargo build --release
 
 Dépendances à l'exécution (chargées dynamiquement) : OpenGL (libglvnd),
 X11 (libx11, libxi) ou Wayland (wayland, libxkbcommon).
+
+## Sprites
+
+Les sprites sont décrits en SVG dans `tools/sprites.py`, qui fabrique
+`assets/atlas.png` et la table `src/atlas.rs` (tous deux versionnés : inutile
+de relancer le script pour compiler). Après une retouche :
+
+```sh
+python3 tools/sprites.py
+```
+
+Il faut `rsvg-convert` (librsvg), Pillow et NumPy.
 
 ## Licence
 
